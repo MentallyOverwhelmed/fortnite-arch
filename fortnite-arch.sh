@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# fortnite-arch.sh — Generic Arch Linux/CachyOS setup for Fortnite via Heroic + EAC v2.
+#
+# This script is intentionally generic: it uses the current user and $HOME,
+# never a hard-coded machine name, disk layout, or personal path.
+#
+# License: MIT
+
+set -Eeuo pipefail
+
+readonly SCRIPT_NAME="$(basename "$0")"
+readonly CACHYOS_REPO_URL="https://mirror.cachyos.org/cachyos-repo.tar.xz"
+readonly HEROIC_PKG="heroic-games-launcher-bin"
+
+say()  { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "Missing required command: $1"; }
+
+usage() {
+  cat <<EOF
+Usage: $SCRIPT_NAME [options]
+
+Options:
+  --run-eac            Prepare the system and run 'sudo eac-setup' interactively.
+  --persist-eac        Put the existing "CachyOS EAC" firmware entry first in BootOrder.
+  --remove-eac-entry   Remove the persisted "CachyOS EAC" firmware entry.
+  -h, --help           Show this help.
+
+Run as your normal user, not as root. The script uses sudo when needed.
+
+Typical flow:
+  1. ./$SCRIPT_NAME                  # install CachyOS repos, EAC tooling and Heroic
+  2. sudo eac-setup                  # after enabling TPM 2.0/IOMMU and Secure Boot Setup Mode
+  3. sudo eac-setup boot             # one-time EAC boot
+  4. ./$SCRIPT_NAME --persist-eac    # optional: make EAC the default boot entry
+  5. ./$SCRIPT_NAME --remove-eac-entry  # optional: remove that firmware entry again
+EOF
+}
+
+RUN_EAC=0
+PERSIST_EAC=0
+REMOVE_EAC=0
+while (($#)); do
+  case "$1" in
+    --run-eac) RUN_EAC=1 ;;
+    --persist-eac) PERSIST_EAC=1 ;;
+    --remove-eac-entry) REMOVE_EAC=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "Unknown option: $1 (see --help)" ;;
+  esac
+  shift
+done
+
+if [[ $PERSIST_EAC -eq 1 && $REMOVE_EAC -eq 1 ]]; then
+  die "Choose either --persist-eac or --remove-eac-entry, not both."
+fi
+if [[ $RUN_EAC -eq 1 && $REMOVE_EAC -eq 1 ]]; then
+  die "Choose either --run-eac or --remove-eac-entry, not both."
+fi
+
+[[ $EUID -ne 0 ]] || die "Run as your normal user, not as root."
+[[ -f /etc/arch-release ]] || die "This script is for Arch Linux or Arch-based distributions."
+[[ -d /sys/firmware/efi ]] || die "UEFI mode is required."
+
+say "Checking sudo"
+sudo -v
+
+find_eac_entry() {
+  efibootmgr 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\* .*CachyOS EAC.*/\1/p' | head -n1
+}
+
+persist_eac_entry() {
+  need efibootmgr
+  local eac_num current rest new_order
+  eac_num="$(find_eac_entry)"
+  if [[ -z "$eac_num" ]]; then
+    warn "No 'CachyOS EAC' firmware entry found. Run 'sudo eac-setup' first."
+    return 1
+  fi
+  current="$(efibootmgr | sed -n 's/^BootOrder: //p')"
+  rest="$(printf '%s' "$current" | tr ',' '\n' | grep -vx "$eac_num" | paste -sd, -)"
+  if [[ -n "$rest" ]]; then
+    new_order="$eac_num,$rest"
+  else
+    new_order="$eac_num"
+  fi
+  sudo efibootmgr -o "$new_order"
+  say "Boot order updated: $new_order"
+  say "The EAC entry persists across reboots. Select your normal entry in the firmware menu to return."
+}
+
+remove_eac_entry() {
+  need efibootmgr
+  local nums num removed=0
+  nums="$(efibootmgr 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\* .*CachyOS EAC.*/\1/p')"
+  if [[ -z "$nums" ]]; then
+    warn "No 'CachyOS EAC' firmware entry found; nothing to remove."
+    return 0
+  fi
+  for num in $nums; do
+    sudo efibootmgr -b "$num" -B
+    say "Removed firmware entry Boot$num."
+    removed=1
+  done
+  if [[ $removed -eq 1 ]]; then
+    say "Normal boot entries remain. The EAC kernel/packages are still installed."
+    say "To remove them too: sudo pacman -Rns linux-cachyos-eac systemd-boot-cachyos-signed"
+  fi
+}
+
+# Fast paths that only touch the firmware boot entry.
+if [[ $REMOVE_EAC -eq 1 ]]; then
+  sudo pacman -S --needed --noconfirm efibootmgr
+  remove_eac_entry
+  exit 0
+fi
+if [[ $PERSIST_EAC -eq 1 ]]; then
+  sudo pacman -S --needed --noconfirm efibootmgr
+  persist_eac_entry
+  exit 0
+fi
+
+say "Checking AUR helper"
+AUR=""
+if command -v yay >/dev/null 2>&1; then
+  AUR=yay
+elif command -v paru >/dev/null 2>&1; then
+  AUR=paru
+else
+  say "Installing yay-bin (AUR helper)"
+  sudo pacman -S --needed --noconfirm base-devel git curl
+  tmp="$(mktemp -d)"
+  git clone --depth 1 https://aur.archlinux.org/yay-bin.git "$tmp/yay-bin"
+  ( cd "$tmp/yay-bin" && makepkg -f --noconfirm )
+  sudo pacman -U --needed --noconfirm "$tmp"/yay-bin/yay-bin-*.pkg.tar.zst
+  rm -rf "$tmp"
+  AUR=yay
+fi
+
+say "Adding CachyOS repositories"
+if grep -qE '^\[cachyos' /etc/pacman.conf 2>/dev/null; then
+  say "CachyOS repositories already configured"
+else
+  sudo pacman -S --needed --noconfirm gawk curl
+  tmp="$(mktemp -d)"
+  curl -fsSL -o "$tmp/cachyos-repo.tar.xz" "$CACHYOS_REPO_URL"
+  tar -xf "$tmp/cachyos-repo.tar.xz" -C "$tmp"
+  # The upstream script prompts before installing packages; keep it interactive.
+  ( cd "$tmp/cachyos-repo" && sudo bash ./cachyos-repo.sh --install )
+  rm -rf "$tmp"
+fi
+
+say "Updating system"
+sudo pacman -Syu --noconfirm
+
+say "Installing CachyOS EAC tooling"
+sudo pacman -S --needed --noconfirm \
+  cachyos-settings sbctl sbsigntools tpm2-tools efibootmgr
+
+say "Installing Heroic Games Launcher"
+"$AUR" -S --needed --noconfirm "$HEROIC_PKG"
+
+say "Checking firmware requirements"
+tpm_ok=0
+iommu_ok=0
+[[ -e /sys/class/tpm/tpm0 ]] && tpm_ok=1
+if [[ -d /sys/class/iommu ]] && [[ -n "$(ls -A /sys/class/iommu 2>/dev/null)" ]]; then
+  iommu_ok=1
+fi
+if [[ $tpm_ok -eq 1 ]]; then
+  say "TPM 2.0 device detected"
+else
+  warn "No TPM 2.0 device detected. Enable AMD fTPM or Intel PTT in firmware."
+fi
+if [[ $iommu_ok -eq 1 ]]; then
+  say "IOMMU detected"
+else
+  warn "IOMMU not detected. Enable AMD-Vi or Intel VT-d in firmware."
+fi
+if command -v bootctl >/dev/null 2>&1; then
+  say "Secure Boot status"
+  bootctl status 2>/dev/null | grep -Ei 'Secure Boot|Setup Mode' || true
+fi
+
+if ! command -v eac-setup >/dev/null 2>&1; then
+  die "eac-setup is not available. Check that cachyos-settings installed correctly."
+fi
+
+cat <<'EOF'
+
+Next steps:
+1. Reboot to firmware and verify:
+   - UEFI only, CSM disabled.
+   - TPM 2.0 enabled (AMD fTPM / Intel PTT).
+   - IOMMU enabled (AMD-Vi / VT-d).
+   - Secure Boot in Setup Mode (or existing sbctl keys).
+2. Run: sudo eac-setup
+   - Enrolls the CachyOS EAC CA.
+   - Installs linux-cachyos-eac and systemd-boot-cachyos-signed.
+   - Signs GRUB/kernels with your own key.
+   - Creates the persistent "CachyOS EAC" firmware entry.
+3. Enable Secure Boot in firmware.
+4. Boot EAC once:   sudo eac-setup boot
+   or persistently: ./fortnite-arch.sh --persist-eac
+5. Verify:          sudo eac-status
+6. Open Heroic, sign in to Epic Games, install Fortnite, launch it.
+
+Persistent entry:
+- "CachyOS EAC" stays in NVRAM; only BootNext is one-time after eac-setup boot.
+- --persist-eac puts it first in BootOrder.
+- --remove-eac-entry deletes the firmware entry; normal boot remains.
+- Do not boot linux-cachyos-eac directly from GRUB's kernel menu; EAC checks
+  the boot chain. Use the CachyOS EAC firmware entry.
+
+Warnings:
+- Changing Secure Boot keys may require BitLocker/TPM-LUKS recovery keys.
+- GRUB support in eac-setup is experimental.
+- The EAC kernel cannot load DKMS modules (VirtualBox, etc.).
+- Not affiliated with Epic Games. Use at your own risk.
+EOF
+
+if [[ $RUN_EAC -eq 1 ]]; then
+  say "Running sudo eac-setup (interactive)"
+  if [[ ! -t 0 ]]; then
+    die "eac-setup is interactive; run this script from a terminal."
+  fi
+  sudo eac-setup
+  say "Enable Secure Boot in firmware, then run: sudo eac-setup boot"
+  if [[ $PERSIST_EAC -eq 1 ]]; then
+    persist_eac_entry || true
+  fi
+fi
