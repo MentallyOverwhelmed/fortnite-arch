@@ -143,7 +143,7 @@ The script:
 - adds the CachyOS repositories using the official CachyOS script;
 - installs `cachyos-settings`, `sbctl`, `sbsigntools`, `tpm2-tools` and
   `efibootmgr`;
-- installs `heroic-games-launcher-bin`;
+- installs Heroic Games Launcher if it is not already present;
 - checks for TPM 2.0, IOMMU and the current Secure Boot state.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

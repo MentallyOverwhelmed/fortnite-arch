@@ -158,8 +158,12 @@ say "Installing CachyOS EAC tooling"
 sudo pacman -S --needed --noconfirm \
   cachyos-settings sbctl sbsigntools tpm2-tools efibootmgr
 
-say "Installing Heroic Games Launcher"
-"$AUR" -S --needed --noconfirm "$HEROIC_PKG"
+if command -v heroic >/dev/null 2>&1; then
+  say "Heroic Games Launcher already installed; skipping AUR package"
+else
+  say "Installing Heroic Games Launcher"
+  "$AUR" -S --needed --noconfirm "$HEROIC_PKG"
+fi
 
 say "Checking firmware requirements"
 tpm_ok=0
