@@ -1,6 +1,3 @@
-<!-- Improved compatibility of back to top link -->
-<a id="readme-top"></a>
-
 <!-- PROJECT SHIELDS -->
 [![Arch Linux][arch-shield]][arch-url]
 [![CachyOS][cachyos-shield]][cachyos-url]
@@ -50,7 +47,6 @@
     <li><a href="#usage">Usage</a></li>
     <li><a href="#persistent-eac-entry">Persistent EAC Entry</a></li>
     <li><a href="#removing-the-eac-entry">Removing the EAC Entry</a></li>
-    <li><a href="#roadmap">Roadmap</a></li>
     <li><a href="#contributing">Contributing</a></li>
     <li><a href="#license">License</a></li>
     <li><a href="#contact">Contact</a></li>
@@ -65,6 +61,13 @@ This repository provides a small, generic installer for running **Fortnite** on
 **Arch Linux** (or an Arch-based distribution) through **Heroic Games Launcher**
 and the **CachyOS Easy Anti-Cheat v2 kernel**.
 
+The CachyOS footprint is deliberately minimal. The script appends only the
+`[cachyos]` repository **after** the Arch repositories and never adds the
+optimized `-v3`, `-v4` or `-znver4` repositories. Because Arch keeps priority
+for every package with the same name, CachyOS is used only for packages that do
+not exist in Arch (the EAC kernel and its tooling) and never replaces the Arch
+userland.
+
 It is intentionally environment-agnostic:
 
 - It uses the current user and `$HOME`; no machine name, disk layout, or personal
@@ -77,8 +80,6 @@ It is intentionally environment-agnostic:
 The script prepares the system; the final firmware steps and the Heroic/Epic
 login remain manual because they require physical access and account credentials.
 
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
 ### Built With
 
 * [![Arch Linux][arch-shield]][arch-url]
@@ -86,8 +87,6 @@ login remain manual because they require physical access and account credentials
 * [![Heroic Games Launcher][heroic-shield]][heroic-url]
 * [![Easy Anti-Cheat v2][eac-shield]][eac-url]
 * [![sbctl][sbctl-shield]][sbctl-url]
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- GETTING STARTED -->
 ## Getting Started
@@ -104,8 +103,6 @@ login remain manual because they require physical access and account credentials
 > The EAC kernel only loads modules signed at build time. DKMS modules
 > (VirtualBox, out-of-tree drivers, etc.) will not load in the EAC entry.
 
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
 ### Firmware Settings
 
 Before running `eac-setup`, reboot into the firmware and verify:
@@ -118,8 +115,6 @@ Before running `eac-setup`, reboot into the firmware and verify:
 > **Warning:** changing Secure Boot keys changes what the TPM measures.
 > If BitLocker or a TPM-bound LUKS volume is in use, keep the recovery key
 > available before continuing.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Installation
 
@@ -140,13 +135,45 @@ Before running `eac-setup`, reboot into the firmware and verify:
 The script:
 
 - installs an AUR helper (`yay-bin`) if neither `yay` nor `paru` is present;
-- adds the CachyOS repositories using the official CachyOS script;
-- installs `cachyos-settings`, `sbctl`, `sbsigntools`, `tpm2-tools` and
-  `efibootmgr`;
+- installs the CachyOS keyring and mirrorlist from the official mirror;
+- keeps exactly one CachyOS repository, `[cachyos]`, appended after the Arch
+  repositories, and removes any `-v3`/`-v4`/`-znver4` blocks left by the
+  upstream installer;
+- installs `cachyos-settings`, which provides `eac-setup`; the kernel, signing
+  key and boot tooling are installed by `eac-setup` itself;
 - installs Heroic Games Launcher if it is not already present;
 - checks for TPM 2.0, IOMMU and the current Secure Boot state.
 
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
+### Minimal CachyOS footprint
+
+Only these packages come from CachyOS:
+
+| Package | Why |
+| --- | --- |
+| `cachyos-keyring` | verifies CachyOS packages |
+| `cachyos-mirrorlist` | mirror list for `[cachyos]` |
+| `cachyos-settings` | provides `/usr/bin/eac-setup` |
+| `cachyos-ananicy-rules` | dependency of `cachyos-settings` |
+| `linux-cachyos-eac` | EAC kernel, installed by `eac-setup` |
+| `linux-cachyos-eac-headers` | optional; only if you need kernel headers |
+| `systemd-boot-cachyos-signed` | signed boot loader for the EAC entry |
+| `cachyos-eac-grub-hook` | keeps the EAC kernel on the ESP (GRUB) |
+| `cachyos-eac-signing-key` | CachyOS EAC CA for Secure Boot |
+| `pahole` | only as a dependency of the optional EAC headers |
+
+Everything else comes from the Arch repositories. Do **not** add the
+`cachyos-v3`, `cachyos-core-v3`, `cachyos-extra-v3`, `cachyos-v4` or
+`cachyos-znver4` repositories: they rebuild the whole Arch userland and will
+replace `pacman`, `glibc`, `mesa`, `python` and friends with CachyOS builds.
+
+To check whether any Arch package was replaced by a CachyOS rebuild:
+
+```sh
+LC_ALL=C pacman -Qi | awk '/^Name/{n=$3} /^Packager/{if ($0 ~ /CachyOS/) print n}'
+```
+
+Packages listed there that also exist in Arch should be reinstalled from Arch,
+for example with `sudo pacman -S <package>`.
 
 <!-- USAGE -->
 ## Usage
@@ -177,8 +204,6 @@ You can also let the script run `eac-setup` for you:
 > kernel menu. EAC verifies the boot chain. Use `sudo eac-setup boot` or the
 > **CachyOS EAC** firmware entry.
 
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
 <!-- PERSISTENT EAC -->
 ## Persistent EAC Entry
 
@@ -206,8 +231,6 @@ switch back from the firmware boot menu.
 > only sets `BootNext`; it does not make EAC the persistent default. Use the
 > firmware entry or `--persist-eac` for that.
 
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
 <!-- REMOVE EAC -->
 ## Removing the EAC Entry
 
@@ -227,23 +250,6 @@ sudo pacman -Rns linux-cachyos-eac systemd-boot-cachyos-signed
 
 > Removing the firmware entry does not uninstall Fortnite, Heroic, the CachyOS
 > repositories or the EAC signing keys.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-<!-- ROADMAP -->
-## Roadmap
-
-- [x] Add CachyOS repositories
-- [x] Install EAC tooling and Heroic
-- [x] Add persistent EAC boot option
-- [x] Add EAC entry removal option
-- [ ] Add automated checks for more firmware/board combinations
-- [ ] Document additional bootloader layouts
-
-See the [open issues](../../issues) for a full list of proposed features and
-known issues.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- CONTRIBUTING -->
 ## Contributing
@@ -265,14 +271,10 @@ Contributions are welcome. If you have a suggestion:
    ```
 5. Open a pull request.
 
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
 <!-- LICENSE -->
 ## License
 
 Distributed under the MIT License. See `LICENSE` for more information.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- CONTACT -->
 ## Contact
@@ -280,8 +282,6 @@ Distributed under the MIT License. See `LICENSE` for more information.
 Open an issue in this repository:
 
 [Issues](../../issues)
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- ACKNOWLEDGMENTS -->
 ## Acknowledgments
@@ -291,8 +291,6 @@ Open an issue in this repository:
 - [Heroic Games Launcher](https://heroicgameslauncher.com/)
 - [sbctl](https://github.com/Foxboron/sbctl)
 - [systemd-boot](https://www.freedesktop.org/wiki/Software/systemd/systemd-boot/)
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- DISCLAIMER -->
 ---
