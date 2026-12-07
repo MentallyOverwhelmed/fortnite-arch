@@ -37,8 +37,10 @@ Run as your normal user, not as root. The script uses sudo when needed.
 
 What it installs:
   - only the [cachyos] repository, appended after the Arch repositories;
-  - cachyos-keyring, cachyos-mirrorlist and cachyos-settings (this provides
-    'eac-setup'); the EAC kernel and tooling are installed by eac-setup itself;
+  - cachyos-keyring and cachyos-mirrorlist;
+  - eac-setup and eac-status, extracted from the cachyos-settings package into
+    /usr/local/bin without installing the package or its dependencies; the EAC
+    kernel and tooling are installed by eac-setup itself;
   - Heroic Games Launcher from the AUR, only if it is not already installed.
 
 Typical flow:
@@ -131,6 +133,25 @@ configure_cachyos_repo() {
   say "Backup written to $backup"
 }
 
+# eac-setup and eac-status are two standalone shell scripts shipped inside the
+# cachyos-settings package. Installing that package would also pull
+# zram-generator, ananicy-cpp, cachyos-ananicy-rules and inxi, none of which the
+# EAC setup needs. Download the package and extract only the two scripts.
+install_eac_scripts() {
+  local pkg tmp
+  say "Installing eac-setup and eac-status"
+  sudo pacman -Sw --nodeps --noconfirm cachyos-settings >/dev/null
+  pkg="$(ls -t /var/cache/pacman/pkg/cachyos-settings-*.pkg.tar.zst 2>/dev/null | head -n1 || true)"
+  [[ -n "$pkg" ]] || die "Could not download the cachyos-settings package."
+  tmp="$(mktemp -d)"
+  bsdtar -xf "$pkg" -C "$tmp" usr/bin/eac-setup usr/bin/eac-status
+  bash -n "$tmp/usr/bin/eac-setup"
+  bash -n "$tmp/usr/bin/eac-status"
+  sudo install -m755 "$tmp/usr/bin/eac-setup" /usr/local/bin/eac-setup
+  sudo install -m755 "$tmp/usr/bin/eac-status" /usr/local/bin/eac-status
+  rm -rf "$tmp"
+}
+
 ensure_cachyos_keyring
 configure_cachyos_repo
 
@@ -209,17 +230,15 @@ fi
 say "Updating system"
 sudo pacman -Syu --noconfirm
 
-say "Installing eac-setup"
-# cachyos-settings is the only CachyOS package this script needs: it provides
-# /usr/bin/eac-setup. The kernel, signing key and boot tooling are installed by
-# eac-setup itself so they are pulled only when the setup is actually run.
-sudo pacman -S --needed --noconfirm cachyos-settings
+install_eac_scripts
 
 if command -v heroic >/dev/null 2>&1; then
   say "Heroic Games Launcher already installed; skipping AUR package"
 else
   say "Installing Heroic Games Launcher"
-  "$AUR" -S --needed --noconfirm "$HEROIC_PKG"
+  # The CachyOS repository also publishes a package with this name, so the
+  # "aur/" prefix is required to get the AUR build instead of the CachyOS one.
+  "$AUR" -S --needed --noconfirm "aur/$HEROIC_PKG"
 fi
 
 say "Checking firmware requirements"
@@ -245,7 +264,7 @@ if command -v bootctl >/dev/null 2>&1; then
 fi
 
 if ! command -v eac-setup >/dev/null 2>&1; then
-  die "eac-setup is not available. Check that cachyos-settings installed correctly."
+  die "eac-setup is not available in /usr/local/bin."
 fi
 
 cat <<'EOF'

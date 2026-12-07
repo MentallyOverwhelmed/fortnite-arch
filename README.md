@@ -139,9 +139,12 @@ The script:
 - keeps exactly one CachyOS repository, `[cachyos]`, appended after the Arch
   repositories, and removes any `-v3`/`-v4`/`-znver4` blocks left by the
   upstream installer;
-- installs `cachyos-settings`, which provides `eac-setup`; the kernel, signing
-  key and boot tooling are installed by `eac-setup` itself;
-- installs Heroic Games Launcher if it is not already present;
+- downloads the `cachyos-settings` package and extracts only `eac-setup` and
+  `eac-status` into `/usr/local/bin`, without installing the package or its
+  unrelated dependencies; the EAC kernel, signing key and boot tooling are
+  installed by `eac-setup` itself;
+- installs Heroic Games Launcher from the AUR (`aur/heroic-games-launcher-bin`)
+  if it is not already present;
 - checks for TPM 2.0, IOMMU and the current Secure Boot state.
 
 ### Minimal CachyOS footprint
@@ -152,14 +155,17 @@ Only these packages come from CachyOS:
 | --- | --- |
 | `cachyos-keyring` | verifies CachyOS packages |
 | `cachyos-mirrorlist` | mirror list for `[cachyos]` |
-| `cachyos-settings` | provides `/usr/bin/eac-setup` |
-| `cachyos-ananicy-rules` | dependency of `cachyos-settings` |
 | `linux-cachyos-eac` | EAC kernel, installed by `eac-setup` |
 | `linux-cachyos-eac-headers` | optional; only if you need kernel headers |
 | `systemd-boot-cachyos-signed` | signed boot loader for the EAC entry |
 | `cachyos-eac-grub-hook` | keeps the EAC kernel on the ESP (GRUB) |
 | `cachyos-eac-signing-key` | CachyOS EAC CA for Secure Boot |
 | `pahole` | only as a dependency of the optional EAC headers |
+
+`eac-setup` and `eac-status` are extracted from the `cachyos-settings` package,
+so the package itself is never installed. Its dependencies (`zram-generator`,
+`ananicy-cpp`, `cachyos-ananicy-rules`, `inxi`, `iw`, `wireless-regdb`) are
+therefore not pulled in either.
 
 Everything else comes from the Arch repositories. Do **not** add the
 `cachyos-v3`, `cachyos-core-v3`, `cachyos-extra-v3`, `cachyos-v4` or
