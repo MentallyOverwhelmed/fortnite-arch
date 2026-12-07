@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # fortnite-arch.sh — Minimal Arch Linux setup for Fortnite via Heroic + EAC v2.
 #
-# Only the [cachyos] repository is used, and only for the EAC packages. It is
-# always appended after the Arch repositories, so Arch keeps priority for every
-# package with the same name. The optimized -v3/-v4/-znver4 repositories are
-# never added: they replace the whole Arch userland and are not needed for EAC.
+# A curated local repository ([fortnite-eac]) is used instead of the full
+# CachyOS repository. It contains only the EAC packages, so CachyOS can never
+# replace an Arch package and AUR helpers keep resolving names to the AUR. The
+# optimized -v3/-v4/-znver4 repositories are never used: they replace the whole
+# Arch userland and are not needed for EAC.
 #
 # This script is intentionally generic: it uses the current user and $HOME,
 # never a hard-coded machine name, disk layout, or personal path.
@@ -17,6 +18,14 @@ readonly SCRIPT_NAME="$(basename "$0")"
 readonly CACHYOS_KEY="F3B607488DB35A47"
 readonly CACHYOS_MIRROR="https://mirror.cachyos.org/repo/x86_64/cachyos"
 readonly HEROIC_PKG="heroic-games-launcher-bin"
+readonly EAC_REPO_DIR="/var/lib/fortnite-arch/repo"
+readonly EAC_REPO_NAME="fortnite-eac"
+readonly EAC_PACKAGES=(
+  linux-cachyos-eac
+  systemd-boot-cachyos-signed
+  cachyos-eac-signing-key
+  cachyos-eac-grub-hook
+)
 
 say()  { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
@@ -29,6 +38,7 @@ Usage: $SCRIPT_NAME [options]
 
 Options:
   --run-eac            Prepare the system and run 'sudo eac-setup' interactively.
+  --refresh-repo       Refresh the curated local EAC repository and exit.
   --persist-eac        Put the existing "CachyOS EAC" firmware entry first in BootOrder.
   --remove-eac-entry   Remove the persisted "CachyOS EAC" firmware entry.
   -h, --help           Show this help.
@@ -36,28 +46,35 @@ Options:
 Run as your normal user, not as root. The script uses sudo when needed.
 
 What it installs:
-  - only the [cachyos] repository, appended after the Arch repositories;
-  - cachyos-keyring and cachyos-mirrorlist;
+  - a curated local repository, [fortnite-eac], with only the EAC packages:
+    linux-cachyos-eac, systemd-boot-cachyos-signed, cachyos-eac-signing-key
+    and cachyos-eac-grub-hook; no Arch or AUR package is ever shadowed;
+  - cachyos-keyring, used only to verify the CachyOS package signatures;
   - eac-setup and eac-status, extracted from the cachyos-settings package into
     /usr/local/bin without installing the package or its dependencies; the EAC
     kernel and tooling are installed by eac-setup itself;
   - Heroic Games Launcher from the AUR, only if it is not already installed.
 
 Typical flow:
-  1. ./$SCRIPT_NAME                  # minimal CachyOS repo + eac-setup + Heroic
+  1. ./$SCRIPT_NAME                  # curated EAC repo + eac-setup + Heroic
   2. sudo eac-setup                  # after enabling TPM 2.0/IOMMU and Secure Boot Setup Mode
   3. sudo eac-setup boot             # one-time EAC boot
   4. ./$SCRIPT_NAME --persist-eac    # optional: make EAC the default boot entry
   5. ./$SCRIPT_NAME --remove-eac-entry  # optional: remove that firmware entry again
+
+Before a system upgrade, run './$SCRIPT_NAME --refresh-repo' so the curated
+repository carries the EAC packages that match the new systemd version.
 EOF
 }
 
 RUN_EAC=0
 PERSIST_EAC=0
 REMOVE_EAC=0
+REFRESH_REPO=0
 while (($#)); do
   case "$1" in
     --run-eac) RUN_EAC=1 ;;
+    --refresh-repo) REFRESH_REPO=1 ;;
     --persist-eac) PERSIST_EAC=1 ;;
     --remove-eac-entry) REMOVE_EAC=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -72,6 +89,9 @@ fi
 if [[ $RUN_EAC -eq 1 && $REMOVE_EAC -eq 1 ]]; then
   die "Choose either --run-eac or --remove-eac-entry, not both."
 fi
+if [[ $REFRESH_REPO -eq 1 ]] && { [[ $RUN_EAC -eq 1 ]] || [[ $PERSIST_EAC -eq 1 ]] || [[ $REMOVE_EAC -eq 1 ]]; }; then
+  die "Choose --refresh-repo on its own."
+fi
 
 [[ $EUID -ne 0 ]] || die "Run as your normal user, not as root."
 [[ -f /etc/arch-release ]] || die "This script is for Arch Linux or Arch-based distributions."
@@ -80,48 +100,133 @@ fi
 say "Checking sudo"
 sudo -v
 
-# Install the CachyOS keyring and mirrorlist directly from the mirror. This does
-# not use pacman.conf, so it is safe even if a broken CachyOS repo block exists.
+# Install the CachyOS keyring directly from the mirror. It is only needed to
+# verify the signatures of the curated EAC packages; the CachyOS repositories
+# themselves are never added to pacman.conf.
 ensure_cachyos_keyring() {
-  if pacman -Qq cachyos-keyring cachyos-mirrorlist >/dev/null 2>&1; then
+  if pacman -Qq cachyos-keyring >/dev/null 2>&1; then
     return
   fi
-  say "Installing the CachyOS keyring and mirrorlist"
+  say "Installing the CachyOS keyring"
   sudo pacman-key --recv-keys "$CACHYOS_KEY" --keyserver keyserver.ubuntu.com
   sudo pacman-key --lsign-key "$CACHYOS_KEY"
   sudo pacman -U --needed --noconfirm \
-    "$CACHYOS_MIRROR/cachyos-keyring-20240331-1-any.pkg.tar.zst" \
-    "$CACHYOS_MIRROR/cachyos-mirrorlist-27-1-any.pkg.tar.zst"
+    "$CACHYOS_MIRROR/cachyos-keyring-20240331-1-any.pkg.tar.zst"
 }
 
-# Keep exactly one CachyOS repository, [cachyos], at the very end of
-# pacman.conf. Any other CachyOS block (including the optimized -v3/-v4/-znver4
-# repositories added by the upstream installer) is removed first.
-#
-# Appending it last is what makes this setup minimal: pacman searches
-# repositories in order, and Arch always wins for packages with the same name,
-# regardless of version. CachyOS is then only used for packages that do not
-# exist in Arch, i.e. the EAC tooling.
-configure_cachyos_repo() {
+# Download packages (without dependencies) from the CachyOS repository into a
+# directory. A temporary pacman database and cache are used, so the CachyOS
+# repository is never added to /etc/pacman.conf and never shadows Arch or AUR
+# package names.
+download_from_cachyos() {
+  local outdir="$1"; shift
+  local tmpconf tmpdb tmpcache pkg file
+  tmpconf="$(mktemp)"
+  tmpdb="$(mktemp -d)"
+  tmpcache="$(mktemp -d)"
+
+  # A temporary database is used, but the local package database is copied into
+  # it so pacman can satisfy the dependencies of the requested packages. Only
+  # the requested package files are copied out of the temporary cache: -Sw still
+  # downloads their dependencies, and those must not leak into the curated repo.
+  sudo cp -a /var/lib/pacman/local "$tmpdb/local"
+  sudo install -d -m755 "$tmpdb/sync"
+  cat > "$tmpconf" <<EOF
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+DBPath = $tmpdb
+CacheDir = $tmpcache
+GPGDir = /etc/pacman.d/gnupg
+[core]
+Include = /etc/pacman.d/mirrorlist
+[extra]
+Include = /etc/pacman.d/mirrorlist
+[multilib]
+Include = /etc/pacman.d/mirrorlist
+[cachyos]
+Server = $CACHYOS_MIRROR
+EOF
+  sudo pacman --config "$tmpconf" -Sy --noconfirm >/dev/null
+  sudo pacman --config "$tmpconf" -Sw --nodeps --noconfirm "$@" >/dev/null
+  for pkg in "$@"; do
+    for file in "$tmpcache"/"$pkg"-*.pkg.tar.zst; do
+      [[ -f "$file" ]] || continue
+      sudo cp -a "$file" "$outdir"/
+      [[ -f "$file.sig" ]] && sudo cp -a "$file.sig" "$outdir"/
+    done
+  done
+  sudo rm -rf "$tmpconf" "$tmpdb" "$tmpcache"
+}
+
+# Build the curated repository. With "installed", the exact versions already
+# installed are reused from the pacman cache, so nothing is upgraded. With
+# "latest", the current CachyOS packages are downloaded.
+populate_eac_repo() {
+  local mode="${1:-installed}"
+  local staging pkg ver found missing=()
+  staging="$(mktemp -d)"
+
+  for pkg in "${EAC_PACKAGES[@]}"; do
+    found=0
+    if [[ "$mode" == installed ]]; then
+      ver="$(pacman -Q "$pkg" 2>/dev/null | awk '{print $2}')"
+      if [[ -n "$ver" ]]; then
+        for f in /var/cache/pacman/pkg/"$pkg"-"$ver"-*.pkg.tar.zst; do
+          [[ -f "$f" ]] || continue
+          cp -a "$f" "$staging"/
+          [[ -f "$f.sig" ]] && cp -a "$f.sig" "$staging"/
+          found=1
+          break
+        done
+      fi
+    fi
+    [[ $found -eq 1 ]] || missing+=("$pkg")
+  done
+
+  if ((${#missing[@]})); then
+    say "Downloading EAC packages from CachyOS: ${missing[*]}"
+    download_from_cachyos "$staging" "${missing[@]}"
+  fi
+
+  say "Building the curated EAC repository"
+  sudo rm -rf "$EAC_REPO_DIR"
+  sudo install -d -m755 "$EAC_REPO_DIR"
+  sudo cp -a "$staging"/. "$EAC_REPO_DIR"/
+  rm -rf "$staging"
+  sudo repo-add --nocolor --quiet \
+    "$EAC_REPO_DIR/$EAC_REPO_NAME.db.tar.zst" \
+    "$EAC_REPO_DIR"/*.pkg.tar.zst
+}
+
+# Point pacman at the curated local repository and remove any broad [cachyos]
+# block (including the -v3/-v4/-znver4 repositories) left by an earlier setup.
+# The curated repository holds only packages that do not exist in Arch, so it is
+# safe to keep it last: Arch still wins for every package it provides.
+configure_eac_repo() {
   local conf=/etc/pacman.conf backup tmp
   tmp="$(mktemp)"
 
-  say "Configuring the CachyOS repository (EAC packages only)"
+  say "Configuring the curated EAC repository"
   awk '
-    /^# CachyOS/ { next }
-    /^\[cachyos/ { skip = 1; next }
-    /^\[/        { skip = 0 }
-    !skip        { print }
+    /^# CachyOS/                    { next }
+    /^# repositories keep priority/ { next }
+    /^# Fortnite EAC/               { next }
+    /^\[cachyos/                    { skip = 1; next }
+    /^\[fortnite-eac\]/             { skip = 1; next }
+    /^\[/                           { skip = 0 }
+    !skip                           { print }
   ' "$conf" > "$tmp"
   {
-    printf '\n# CachyOS: EAC packages only. Keep this block last so the Arch\n'
-    printf '# repositories keep priority for packages with the same name.\n'
-    printf '[cachyos]\n'
-    printf 'Include = /etc/pacman.d/cachyos-mirrorlist\n'
+    printf '\n# Fortnite EAC: curated local repository with the EAC packages only.\n'
+    printf '# It contains no Arch packages, so it never shadows the Arch repositories.\n'
+    printf '[%s]\n' "$EAC_REPO_NAME"
+    printf 'SigLevel = Required DatabaseOptional\n'
+    printf 'Server = file://%s\n' "$EAC_REPO_DIR"
   } >> "$tmp"
 
   if cmp -s "$tmp" "$conf"; then
-    say "CachyOS repository already minimal"
+    say "Curated EAC repository already configured"
     rm -f "$tmp"
     return
   fi
@@ -136,12 +241,14 @@ configure_cachyos_repo() {
 # eac-setup and eac-status are two standalone shell scripts shipped inside the
 # cachyos-settings package. Installing that package would also pull
 # zram-generator, ananicy-cpp, cachyos-ananicy-rules and inxi, none of which the
-# EAC setup needs. Download the package and extract only the two scripts.
+# EAC setup needs. Download the package into a temporary directory and extract
+# only the two scripts.
 install_eac_scripts() {
-  local pkg tmp
+  local staging pkg tmp
   say "Installing eac-setup and eac-status"
-  sudo pacman -Sw --nodeps --noconfirm cachyos-settings >/dev/null
-  pkg="$(ls -t /var/cache/pacman/pkg/cachyos-settings-*.pkg.tar.zst 2>/dev/null | head -n1 || true)"
+  staging="$(mktemp -d)"
+  download_from_cachyos "$staging" cachyos-settings
+  pkg="$(ls -t "$staging"/cachyos-settings-*.pkg.tar.zst 2>/dev/null | head -n1 || true)"
   [[ -n "$pkg" ]] || die "Could not download the cachyos-settings package."
   tmp="$(mktemp -d)"
   bsdtar -xf "$pkg" -C "$tmp" usr/bin/eac-setup usr/bin/eac-status
@@ -149,11 +256,8 @@ install_eac_scripts() {
   bash -n "$tmp/usr/bin/eac-status"
   sudo install -m755 "$tmp/usr/bin/eac-setup" /usr/local/bin/eac-setup
   sudo install -m755 "$tmp/usr/bin/eac-status" /usr/local/bin/eac-status
-  rm -rf "$tmp"
+  rm -rf "$staging" "$tmp"
 }
-
-ensure_cachyos_keyring
-configure_cachyos_repo
 
 find_eac_entry() {
   efibootmgr 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\* .*CachyOS EAC.*/\1/p' | head -n1
@@ -209,6 +313,18 @@ if [[ $PERSIST_EAC -eq 1 ]]; then
   persist_eac_entry
   exit 0
 fi
+if [[ $REFRESH_REPO -eq 1 ]]; then
+  ensure_cachyos_keyring
+  populate_eac_repo latest
+  configure_eac_repo
+  sudo pacman -Sy --noconfirm
+  say "Curated EAC repository refreshed. Run 'sudo pacman -Syu' to apply updates."
+  exit 0
+fi
+
+ensure_cachyos_keyring
+populate_eac_repo installed
+configure_eac_repo
 
 say "Checking AUR helper"
 AUR=""
@@ -236,9 +352,9 @@ if command -v heroic >/dev/null 2>&1; then
   say "Heroic Games Launcher already installed; skipping AUR package"
 else
   say "Installing Heroic Games Launcher"
-  # The CachyOS repository also publishes a package with this name, so the
-  # "aur/" prefix is required to get the AUR build instead of the CachyOS one.
-  "$AUR" -S --needed --noconfirm "aur/$HEROIC_PKG"
+  # The curated EAC repository contains no AUR-named packages, so the name
+  # resolves to the AUR build.
+  "$AUR" -S --needed --noconfirm "$HEROIC_PKG"
 fi
 
 say "Checking firmware requirements"

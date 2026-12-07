@@ -61,12 +61,11 @@ This repository provides a small, generic installer for running **Fortnite** on
 **Arch Linux** (or an Arch-based distribution) through **Heroic Games Launcher**
 and the **CachyOS Easy Anti-Cheat v2 kernel**.
 
-The CachyOS footprint is deliberately minimal. The script appends only the
-`[cachyos]` repository **after** the Arch repositories and never adds the
-optimized `-v3`, `-v4` or `-znver4` repositories. Because Arch keeps priority
-for every package with the same name, CachyOS is used only for packages that do
-not exist in Arch (the EAC kernel and its tooling) and never replaces the Arch
-userland.
+The CachyOS footprint is deliberately minimal. Instead of adding the full
+`[cachyos]` repository, the script builds a small local repository,
+`[fortnite-eac]`, that contains only the EAC packages. CachyOS therefore never
+replaces an Arch package and never shadows an AUR package name, and the
+optimized `-v3`, `-v4` and `-znver4` repositories are never used.
 
 It is intentionally environment-agnostic:
 
@@ -135,16 +134,16 @@ Before running `eac-setup`, reboot into the firmware and verify:
 The script:
 
 - installs an AUR helper (`yay-bin`) if neither `yay` nor `paru` is present;
-- installs the CachyOS keyring and mirrorlist from the official mirror;
-- keeps exactly one CachyOS repository, `[cachyos]`, appended after the Arch
-  repositories, and removes any `-v3`/`-v4`/`-znver4` blocks left by the
-  upstream installer;
-- downloads the `cachyos-settings` package and extracts only `eac-setup` and
-  `eac-status` into `/usr/local/bin`, without installing the package or its
-  unrelated dependencies; the EAC kernel, signing key and boot tooling are
-  installed by `eac-setup` itself;
-- installs Heroic Games Launcher from the AUR (`aur/heroic-games-launcher-bin`)
-  if it is not already present;
+- creates a curated local repository, `[fortnite-eac]`, with only the EAC
+  packages, and removes any broad `[cachyos]` or `-v3`/`-v4`/`-znver4` block
+  left by the upstream installer;
+- installs only the CachyOS keyring, so the curated packages' signatures can be
+  verified; the CachyOS repository itself is never added to `pacman.conf`;
+- downloads the `cachyos-settings` package into a temporary directory and
+  extracts only `eac-setup` and `eac-status` into `/usr/local/bin`, without
+  installing the package or its unrelated dependencies; the EAC kernel, signing
+  key and boot tooling are installed by `eac-setup` itself;
+- installs Heroic Games Launcher from the AUR if it is not already present;
 - checks for TPM 2.0, IOMMU and the current Secure Boot state.
 
 ### Minimal CachyOS footprint
@@ -153,19 +152,36 @@ Only these packages come from CachyOS:
 
 | Package | Why |
 | --- | --- |
-| `cachyos-keyring` | verifies CachyOS packages |
-| `cachyos-mirrorlist` | mirror list for `[cachyos]` |
+| `cachyos-keyring` | verifies the CachyOS package signatures |
 | `linux-cachyos-eac` | EAC kernel, installed by `eac-setup` |
-| `linux-cachyos-eac-headers` | optional; only if you need kernel headers |
 | `systemd-boot-cachyos-signed` | signed boot loader for the EAC entry |
 | `cachyos-eac-grub-hook` | keeps the EAC kernel on the ESP (GRUB) |
 | `cachyos-eac-signing-key` | CachyOS EAC CA for Secure Boot |
-| `pahole` | only as a dependency of the optional EAC headers |
+
+The curated repository lives in `/var/lib/fortnite-arch/repo` and is the only
+CachyOS source in `pacman.conf`. `linux-cachyos-eac-headers` and the CachyOS
+`pahole` are **not** needed: the EAC kernel refuses unsigned DKMS modules, and
+the Arch kernels use the Arch headers. Install them later only if you set up
+MOK/shim for DKMS modules on the EAC kernel.
 
 `eac-setup` and `eac-status` are extracted from the `cachyos-settings` package,
 so the package itself is never installed. Its dependencies (`zram-generator`,
 `ananicy-cpp`, `cachyos-ananicy-rules`, `inxi`, `iw`, `wireless-regdb`) are
 therefore not pulled in either.
+
+### Keeping the curated repository current
+
+The signed systemd-boot package is tied to the exact systemd version. Before a
+system upgrade, refresh the curated repository so it carries the matching EAC
+packages:
+
+```sh
+./fortnite-arch.sh --refresh-repo
+sudo pacman -Syu
+```
+
+`--refresh-repo` only rebuilds the local repository; it does not install
+anything.
 
 Everything else comes from the Arch repositories. Do **not** add the
 `cachyos-v3`, `cachyos-core-v3`, `cachyos-extra-v3`, `cachyos-v4` or
@@ -251,11 +267,12 @@ your normal boot entry. The EAC kernel and the CachyOS-signed systemd-boot files
 remain installed. To remove them as well:
 
 ```sh
-sudo pacman -Rns linux-cachyos-eac systemd-boot-cachyos-signed
+sudo pacman -Rns linux-cachyos-eac systemd-boot-cachyos-signed \
+  cachyos-eac-signing-key cachyos-eac-grub-hook
 ```
 
-> Removing the firmware entry does not uninstall Fortnite, Heroic, the CachyOS
-> repositories or the EAC signing keys.
+> Removing the firmware entry does not uninstall Fortnite, Heroic, the curated
+> `[fortnite-eac]` repository or the EAC signing key.
 
 <!-- CONTRIBUTING -->
 ## Contributing
