@@ -193,6 +193,8 @@ populate_eac_repo() {
   sudo rm -rf "$EAC_REPO_DIR"
   sudo install -d -m755 "$EAC_REPO_DIR"
   sudo cp -a "$staging"/. "$EAC_REPO_DIR"/
+  # cp -a src/. copies the temp directory's ownership and mode (700, user-owned).
+  sudo chown -R root:root "$EAC_REPO_DIR" && sudo chmod 755 "$EAC_REPO_DIR"
   rm -rf "$staging"
   sudo repo-add --nocolor --quiet \
     "$EAC_REPO_DIR/$EAC_REPO_NAME.db.tar.zst" \
